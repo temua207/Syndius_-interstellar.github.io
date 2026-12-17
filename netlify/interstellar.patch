@@ -1,0 +1,89 @@
+--- a/src/server.js
++++ b/src/server.js
+@@ -11,7 +11,7 @@
+ import config from "../config.js";
+ // import { mountAnalytics } from "./analytics.js";
+ import { mountGhGames } from "./games.js";
+-import { createBlockVerdict, setupFiltering } from "./filtering/index.js";
++import { createBlockVerdict, createHostnamePolicy, setupFiltering } from "./filtering/index.js";
+ import { mountMasqr } from "./Masqr.js";
+ import { injectVersionInfo, resolveVersionInfo } from "./version.js";
+ 
+@@ -59,21 +59,22 @@
+ 
+ const PORT = resolvePort();
+ 
+-wisp.options.allow_loopback_ips = true;
+-wisp.options.allow_private_ips = true;
++wisp.options.allow_loopback_ips = false;
++wisp.options.allow_private_ips = false;
++wisp.options.allow_direct_ip = false;
++wisp.options.allow_udp_streams = false;
++wisp.options.port_whitelist = [80, 443];
+ 
+ const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+ const blockedSiteMatchers = config.blockedSites.map(host => new RegExp(`(^|\\.)${escapeRegExp(host.trim().toLowerCase())}$`, "i"));
+ wisp.options.hostname_blacklist = blockedSiteMatchers.length ? blockedSiteMatchers : null;
+ 
+ const filteringState = await setupFiltering({ wisp, filtering: config.filtering });
++wisp.options.dns_method = filteringState.policy ?? createHostnamePolicy();
+ const blockVerdict = createBlockVerdict({ blocklist: blockedSiteMatchers, policy: filteringState.policy });
+ 
+ if (config.challenge !== false) {
+-  console.log(chalk.green("🔒 Password protection is enabled! Listing logins below"));
+-  Object.entries(config.users).forEach(([username, password]) => {
+-    console.log(chalk.blue(`Username: ${username}, Password: ${password}`));
+-  });
++  console.log(chalk.green("Password protection is enabled."));
+   app.use(basicAuth({ users: config.users, challenge: true }));
+ }
+ 
+@@ -179,6 +180,7 @@
+ });
+ 
+ server.on("upgrade", (req, socket, head) => {
++  if (req.url !== "/wisp/") return socket.destroy();
+   if (masqr && !masqr.isAuthorized(req)) return socket.destroy();
+   wisp.routeRequest(req, socket, head);
+ });
+--- a/src/filtering/network.js
++++ b/src/filtering/network.js
+@@ -19,30 +19,27 @@
+   ["169.254.0.0", 16],
+   ["172.16.0.0", 12],
+   ["192.0.0.0", 24],
++  ["192.0.2.0", 24],
++  ["192.88.99.0", 24],
+   ["192.168.0.0", 16],
+   ["198.18.0.0", 15],
++  ["198.51.100.0", 24],
++  ["203.0.113.0", 24],
+   ["224.0.0.0", 4],
+   ["240.0.0.0", 4],
+ ]) {
+   PRIVATE_RANGES.addSubnet(address, prefix, "ipv4");
+ }
+-for (const [address, prefix] of [
+-  ["::", 128],
+-  ["::1", 128],
+-  ["fc00::", 7],
+-  ["fe80::", 10],
+-  ["ff00::", 8],
+-]) {
++const GLOBAL_IPV6 = new net.BlockList();
++GLOBAL_IPV6.addSubnet("2000::", 3, "ipv6");
++for (const [address, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]]) {
+   PRIVATE_RANGES.addSubnet(address, prefix, "ipv6");
+ }
+ 
+ export function isPublicAddress(address) {
+   const family = net.isIP(address);
+   if (family === 0) return false;
+-  if (family === 6 && address.toLowerCase().startsWith("::ffff:")) {
+-    const mapped = address.slice(7);
+-    return net.isIPv4(mapped) && isPublicAddress(mapped);
+-  }
++  if (family === 6 && !GLOBAL_IPV6.check(address, "ipv6")) return false;
+   return !PRIVATE_RANGES.check(address, family === 4 ? "ipv4" : "ipv6");
+ }
+ 
