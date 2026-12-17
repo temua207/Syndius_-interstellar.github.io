@@ -1,0 +1,17 @@
+[build]
+  command = '''
+    set -eu
+    unzip -qo Interstellar-main.zip
+    patch --batch --forward --fuzz=0 -p1 -d Interstellar-main < netlify/interstellar.patch
+    cd Interstellar-main
+    corepack pnpm install --frozen-lockfile --prod=false
+    corepack pnpm build
+    mkdir -p ../.netlify/interstellar-publish
+  '''
+  publish = ".netlify/interstellar-publish"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+[server]
+  includedFiles = ["Interstellar-main/dist/**"]
